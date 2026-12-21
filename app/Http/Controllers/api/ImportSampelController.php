@@ -8,6 +8,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
@@ -77,31 +78,53 @@ class ImportSampelController extends Controller
             ], 422);
         }
 
+        // Nama periode (aman jika nama kolom di tabel triwulanan berbeda)
+        $namaPeriode = trim(($triwulan->nama_triwulan ?? '') . ' ' . ($triwulan->tahun ?? ''));
+
         $file = $request->file('file');
         $namaFile = $file->getClientOriginalName();
 
-        try {
-            $spreadsheet = IOFactory::load($file->getRealPath());
-        } catch (Throwable $e) {
-            return response()->json([
-                'success' => false,
-                'message' => 'File Excel tidak dapat dibaca: ' . $e->getMessage(),
-                'errors'  => [],
-            ], 422);
+        if (class_exists(IOFactory::class)) {
+            try {
+                $spreadsheet = IOFactory::load($file->getRealPath());
+                $sheet = $spreadsheet->getSheetByName('SAMPEL');
+
+                if (!$sheet) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Sheet "SAMPEL" tidak ditemukan di dalam file Excel.',
+                        'errors'  => [
+                            'file' => ['Sheet wajib bernama SAMPEL.'],
+                        ],
+                    ], 422);
+                }
+
+                $rows = $sheet->toArray(null, true, true, false);
+            } catch (Throwable $e) {
+                Log::error('Import sampel: gagal membaca Excel', [
+                    'file'  => $namaFile,
+                    'error' => $e->getMessage(),
+                    'lokasi' => $e->getFile() . ':' . $e->getLine(),
+                ]);
+
+                return response()->json([
+                    'success' => false,
+                    'message' => 'File Excel tidak dapat dibaca: ' . $e->getMessage(),
+                    'errors'  => [],
+                ], 422);
+            }
+        } else {
+            try {
+                $rows = $this->readSampelRowsFallback($file->getRealPath());
+            } catch (Throwable $e) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'File Excel tidak dapat dibaca: ' . $e->getMessage(),
+                    'errors'  => [],
+                ], 422);
+            }
         }
 
-        $sheet = $spreadsheet->getSheetByName('SAMPEL');
-        if (!$sheet) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Sheet "SAMPEL" tidak ditemukan di dalam file Excel.',
-                'errors'  => [
-                    'file' => ['Sheet wajib bernama SAMPEL.'],
-                ],
-            ], 422);
-        }
-
-        $rows = $sheet->toArray(null, true, true, false);
         if (count($rows) < 2) {
             return response()->json([
                 'success' => false,
@@ -157,19 +180,23 @@ class ImportSampelController extends Controller
         $petugasBaruDibuat = 0;
         $detailError = [];
 
-        // Cache petugas yang sudah ada di memory agar tidak query berulang
-        $existingUsers = DB::table('users')
-            ->select('id', 'username', 'no_hp')
-            ->get()
-            ->keyBy('username')
-            ->toArray();
+        // Cache petugas yang sudah ada di memory (key username huruf kecil,
+        // supaya cocok walau di database tersimpan dengan huruf besar)
+        $existingUsers = [];
+        foreach (DB::table('users')->select('id', 'username', 'no_hp')->get() as $u) {
+            $existingUsers[strtolower((string) $u->username)] = $u;
+        }
 
         // Cache kode_identitas yang sudah ada di triwulan ini
         $existingKodeSet = DB::table('sampel')
             ->where('triwulanan_id', $triwulananId)
             ->pluck('kode_identitas')
+            ->map(fn ($v) => (string) $v)
             ->flip()
             ->toArray();
+
+        $excelRowNumber = null;
+        $kodeIdentitas = null;
 
         DB::beginTransaction();
 
@@ -303,7 +330,7 @@ class ImportSampelController extends Controller
             // Susun ringkasan keterangan batch
             $ringkasan = trim(
                 ($request->keterangan ? $request->keterangan . ' | ' : '') .
-                "Periode: {$triwulan->nama_triwulan} {$triwulan->tahun}, Akun petugas baru: {$petugasBaruDibuat}"
+                "Periode: {$namaPeriode}, Akun petugas baru: {$petugasBaruDibuat}"
             );
 
             if (!empty($detailError)) {
@@ -327,7 +354,7 @@ class ImportSampelController extends Controller
                 'message' => 'Proses import sampel selesai',
                 'data'    => [
                     'import_batch_id'     => $batchId,
-                    'triwulanan'          => "{$triwulan->nama_triwulan} {$triwulan->tahun}",
+                    'triwulanan'          => $namaPeriode,
                     'nama_file'           => $namaFile,
                     'total_data'          => $totalData,
                     'berhasil'            => $berhasil,
@@ -339,11 +366,23 @@ class ImportSampelController extends Controller
         } catch (Throwable $e) {
             DB::rollBack();
 
+            // Catat detail error ke storage/logs/laravel.log
+            Log::error('Import sampel gagal', [
+                'file_excel' => $namaFile,
+                'baris'      => $excelRowNumber,
+                'kode'       => $kodeIdentitas,
+                'error'      => $e->getMessage(),
+                'lokasi'     => $e->getFile() . ':' . $e->getLine(),
+            ]);
+
+            $infoBaris = $excelRowNumber !== null ? "Baris {$excelRowNumber}: " : '';
+
             return response()->json([
                 'success' => false,
-                'message' => 'Terjadi kesalahan saat memproses import Excel',
+                'message' => 'Terjadi kesalahan saat memproses import Excel'
+                    . ($excelRowNumber !== null ? " (baris {$excelRowNumber})" : ''),
                 'errors'  => [
-                    'exception' => [$e->getMessage()],
+                    'exception' => [$infoBaris . $e->getMessage()],
                 ],
             ], 500);
         }
@@ -354,6 +393,12 @@ class ImportSampelController extends Controller
         if ($value === null) {
             return null;
         }
+
+        // Angka dari Excel (mis. kode panjang) jangan berubah jadi notasi ilmiah 3.57E+15
+        if (is_float($value) && is_finite($value) && floor($value) === $value && abs($value) < 1e18) {
+            $value = sprintf('%.0f', $value);
+        }
+
         $trimmed = trim((string) $value);
         return $trimmed === '' ? null : $trimmed;
     }
@@ -383,7 +428,10 @@ class ImportSampelController extends Controller
         }
         if (is_numeric($value)) {
             try {
-                return ExcelDate::excelToDateTimeObject($value)->format('Y-m-d');
+                if (class_exists(ExcelDate::class)) {
+                    return ExcelDate::excelToDateTimeObject($value)->format('Y-m-d');
+                }
+                return Carbon::create(1899, 12, 30)->addDays((int) $value)->format('Y-m-d');
             } catch (Throwable) {
                 return null;
             }
@@ -398,4 +446,196 @@ class ImportSampelController extends Controller
             return null;
         }
     }
-}
+
+    /**
+     * Fallback pembaca file .xlsx dengan ZipArchive (jika aktif) atau
+     * pure-PHP ZIP reader + SimpleXML jika phpoffice/phpspreadsheet & ext-zip belum aktif.
+     */
+    private function readSampelRowsFallback(string $filePath): array
+    {
+        $entries = $this->readXlsxEntries($filePath);
+
+        $sharedStrings = [];
+        $sharedXmlStr = $entries['xl/sharedStrings.xml'] ?? null;
+        if ($sharedXmlStr !== null) {
+            $sharedXml = @simplexml_load_string($sharedXmlStr);
+            if ($sharedXml !== false) {
+                foreach ($sharedXml->si as $si) {
+                    if (isset($si->t)) {
+                        $sharedStrings[] = (string) $si->t;
+                    } else {
+                        $text = '';
+                        foreach ($si->r as $r) {
+                            $text .= (string) ($r->t ?? '');
+                        }
+                        $sharedStrings[] = $text;
+                    }
+                }
+            }
+        }
+
+        $sheetPath = 'xl/worksheets/sheet1.xml';
+        $workbookStr = $entries['xl/workbook.xml'] ?? null;
+        $relsStr = $entries['xl/_rels/workbook.xml.rels'] ?? null;
+
+        if ($workbookStr !== null && $relsStr !== null) {
+            $wbXml = @simplexml_load_string($workbookStr);
+            $relsXml = @simplexml_load_string($relsStr);
+            $targetRid = null;
+            $foundSampel = false;
+
+            if ($wbXml && isset($wbXml->sheets->sheet)) {
+                foreach ($wbXml->sheets->sheet as $s) {
+                    if (strcasecmp((string) $s['name'], 'SAMPEL') === 0) {
+                        $attrs = $s->attributes('r', true);
+                        $targetRid = (string) ($attrs['id'] ?? '');
+                        $foundSampel = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!$foundSampel) {
+                throw new \RuntimeException('Sheet "SAMPEL" tidak ditemukan di dalam file Excel.');
+            }
+
+            if ($targetRid && $relsXml) {
+                foreach ($relsXml->Relationship as $rel) {
+                    if ((string) $rel['Id'] === $targetRid) {
+                        $target = ltrim((string) $rel['Target'], '/');
+                        $sheetPath = str_starts_with($target, 'xl/') ? $target : 'xl/' . $target;
+                        break;
+                    }
+                }
+            }
+        }
+
+        $sheetStr = $entries[$sheetPath] ?? null;
+        if ($sheetStr === null) {
+            throw new \RuntimeException('Worksheet SAMPEL tidak dapat dibuka.');
+        }
+
+        $sheetXml = @simplexml_load_string($sheetStr);
+        if ($sheetXml === false || !isset($sheetXml->sheetData->row)) {
+            return [];
+        }
+
+        $rows = [];
+        foreach ($sheetXml->sheetData->row as $rowNode) {
+            $rowMap = [];
+            $colCursor = 0;
+
+            foreach ($rowNode->c as $cell) {
+                $ref = (string) ($cell['r'] ?? '');
+                if ($ref !== '' && preg_match('/^([A-Za-z]+)/', $ref, $m)) {
+                    $colCursor = $this->colLettersToIndex($m[1]);
+                }
+
+                $type = (string) ($cell['t'] ?? '');
+                $value = null;
+
+                if ($type === 's') {
+                    $idx = (int) ($cell->v ?? -1);
+                    $value = $sharedStrings[$idx] ?? '';
+                } elseif ($type === 'inlineStr') {
+                    $value = (string) ($cell->is->t ?? '');
+                } elseif (isset($cell->v)) {
+                    $value = (string) $cell->v;
+                }
+
+                $rowMap[$colCursor] = $value;
+                $colCursor++;
+            }
+
+            if (!empty($rowMap)) {
+                $maxCol = max(array_keys($rowMap));
+                $rowList = [];
+                for ($i = 0; $i <= $maxCol; $i++) {
+                    $rowList[] = $rowMap[$i] ?? null;
+                }
+                $rows[] = $rowList;
+            }
+        }
+
+        return $rows;
+    }
+
+    private function readXlsxEntries(string $filePath): array
+    {
+        if (class_exists(\ZipArchive::class)) {
+            $zip = new \ZipArchive();
+            if ($zip->open($filePath) !== true) {
+                throw new \RuntimeException('File bukan arsip .xlsx yang valid.');
+            }
+            $entries = [];
+            for ($i = 0; $i < $zip->numFiles; $i++) {
+                $name = $zip->getNameIndex($i);
+                if (is_string($name)) {
+                    $content = $zip->getFromIndex($i);
+                    if ($content !== false) {
+                        $entries[$name] = $content;
+                    }
+                }
+            }
+            $zip->close();
+            return $entries;
+        }
+
+        $data = @file_get_contents($filePath);
+        if ($data === false || strlen($data) < 22) {
+            throw new \RuntimeException('File Excel tidak dapat dibaca.');
+        }
+
+        $eocdPos = strrpos($data, "\x50\x4b\x05\x06");
+        if ($eocdPos === false) {
+            throw new \RuntimeException('File bukan arsip .xlsx yang valid.');
+        }
+
+        $cdSize = unpack('V', substr($data, $eocdPos + 12, 4))[1];
+        $cdOffset = unpack('V', substr($data, $eocdPos + 16, 4))[1];
+        $cdEnd = $cdOffset + $cdSize;
+        $pos = $cdOffset;
+        $entries = [];
+
+        while ($pos + 46 <= $cdEnd && substr($data, $pos, 4) === "\x50\x4b\x01\x02") {
+            $method = unpack('v', substr($data, $pos + 10, 2))[1];
+            $compSize = unpack('V', substr($data, $pos + 20, 4))[1];
+            $nameLen = unpack('v', substr($data, $pos + 28, 2))[1];
+            $extraLen = unpack('v', substr($data, $pos + 30, 2))[1];
+            $commentLen = unpack('v', substr($data, $pos + 32, 2))[1];
+            $localOffset = unpack('V', substr($data, $pos + 42, 4))[1];
+
+            $name = substr($data, $pos + 46, $nameLen);
+            $pos += 46 + $nameLen + $extraLen + $commentLen;
+
+            if (substr($data, $localOffset, 4) !== "\x50\x4b\x03\x04") {
+                continue;
+            }
+            $lhNameLen = unpack('v', substr($data, $localOffset + 26, 2))[1];
+            $lhExtraLen = unpack('v', substr($data, $localOffset + 28, 2))[1];
+            $dataStart = $localOffset + 30 + $lhNameLen + $lhExtraLen;
+            $raw = substr($data, $dataStart, $compSize);
+
+            if ($method === 0) {
+                $entries[$name] = $raw;
+            } elseif ($method === 8) {
+                $inflated = @gzinflate($raw);
+                if ($inflated !== false) {
+                    $entries[$name] = $inflated;
+                }
+            }
+        }
+
+        return $entries;
+    }
+
+    private function colLettersToIndex(string $letters): int
+    {
+        $letters = strtoupper($letters);
+        $col = 0;
+        for ($i = 0, $len = strlen($letters); $i < $len; $i++) {
+            $col = $col * 26 + (ord($letters[$i]) - ord('A') + 1);
+        }
+        return max(0, $col - 1);
+    }
+}   

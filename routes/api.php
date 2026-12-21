@@ -1,7 +1,13 @@
 <?php
 
 use App\Http\Controllers\AuthController;
+use App\Http\Controllers\Api\AktivitasController;
 use App\Http\Controllers\Api\ImportSampelController;
+use App\Http\Controllers\Api\NotifikasiController;
+use App\Http\Controllers\Api\PengaturanController;
+use App\Http\Controllers\Api\PenugasanController;
+use App\Http\Controllers\Api\PenyelesaianController;
+use App\Http\Controllers\Api\SampelController;
 use App\Http\Controllers\Api\TriwulananController;
 use Illuminate\Support\Facades\Route;
 
@@ -22,11 +28,23 @@ Route::middleware('auth:sanctum')->group(function () {
     // Autentikasi & Profil Pengguna (Admin & Petugas)
     Route::post('/logout', [AuthController::class, 'logout']);
     Route::get('/me', [AuthController::class, 'me']);
+    Route::put('/profile', [AuthController::class, 'updateProfile']);
     Route::put('/change-password', [AuthController::class, 'changePassword']);
 
     // Triwulanan - Lihat Daftar & Detail (Admin & Petugas)
     Route::get('/triwulanan', [TriwulananController::class, 'index']);
     Route::get('/triwulanan/{id}', [TriwulananController::class, 'show']);
+
+    // Sampel Kegiatan (Admin melihat semua, Petugas melihat bagiannya sendiri)
+    Route::get('/sampel', [SampelController::class, 'index']);
+    Route::get('/sampel/{id}', [SampelController::class, 'show']);
+    Route::patch('/sampel/{id}/perkiraan-panen', [SampelController::class, 'updatePerkiraanPanen']);
+    Route::post('/sampel/{sampelId}/selesai', [PenyelesaianController::class, 'store']);
+
+    // Notifikasi WA & Log Aktivitas
+    Route::get('/notifikasi', [NotifikasiController::class, 'index']);
+    Route::get('/notifikasi/summary', [NotifikasiController::class, 'summary']);
+    Route::get('/aktivitas', [AktivitasController::class, 'index']);
 
     /*
     |----------------------------------------------------------------------
@@ -40,8 +58,15 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::put('/triwulanan/{id}', [TriwulananController::class, 'update']);
         Route::patch('/triwulanan/{id}/status', [TriwulananController::class, 'updateStatus']);
 
-        // Import Excel Sampel & Riwayat Batch
+        // Import Excel Sampel, Input Manual & Riwayat Batch
         Route::get('/import-batches', [ImportSampelController::class, 'index']);
         Route::post('/sampel/import', [ImportSampelController::class, 'import']);
+        Route::post('/sampel', [SampelController::class, 'store']);
+
+        // Penugasan Petugas & Pengaturan Sistem
+        Route::get('/penugasan', [PenugasanController::class, 'index']);
+        Route::patch('/penugasan/{sampelId}', [PenugasanController::class, 'assign']);
+        Route::get('/pengaturan', [PengaturanController::class, 'index']);
+        Route::put('/pengaturan', [PengaturanController::class, 'update']);
     });
 });
