@@ -65,7 +65,13 @@ class TriwulananController extends Controller
      */
     public function store(Request $request): JsonResponse
     {
-        $validator = Validator::make($request->all(), [
+        $input = $request->all();
+        $nama = $input['nama_triwulan'] ?? $input['nama_subround'] ?? $input['subround'] ?? null;
+        if ($nama !== null) {
+            $input['nama_triwulan'] = $nama;
+        }
+
+        $validator = Validator::make($input, [
             'nama_triwulan' => 'required|string|max:20',
             'tahun'         => 'required|integer|digits:4|min:2020|max:2100',
             'keterangan'    => 'nullable|string',
@@ -80,7 +86,7 @@ class TriwulananController extends Controller
             ], 422);
         }
 
-        $namaTriwulan = trim($request->nama_triwulan);
+        $namaTriwulan = trim($input['nama_triwulan']);
         $tahun = (int) $request->tahun;
 
         // Cek keunikan kombinasi nama_triwulan & tahun
@@ -133,7 +139,13 @@ class TriwulananController extends Controller
             ], 404);
         }
 
-        $validator = Validator::make($request->all(), [
+        $input = $request->all();
+        $nama = $input['nama_triwulan'] ?? $input['nama_subround'] ?? $input['subround'] ?? null;
+        if ($nama !== null) {
+            $input['nama_triwulan'] = $nama;
+        }
+
+        $validator = Validator::make($input, [
             'nama_triwulan' => 'required|string|max:20',
             'tahun'         => 'required|integer|digits:4|min:2020|max:2100',
             'keterangan'    => 'nullable|string',
@@ -148,7 +160,7 @@ class TriwulananController extends Controller
             ], 422);
         }
 
-        $namaTriwulan = trim($request->nama_triwulan);
+        $namaTriwulan = trim($input['nama_triwulan']);
         $tahun = (int) $request->tahun;
 
         $duplicate = DB::table('triwulanan')

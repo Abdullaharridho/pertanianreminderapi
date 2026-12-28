@@ -51,7 +51,12 @@ class ImportSampelController extends Controller
      */
     public function import(Request $request): JsonResponse
     {
-        $validator = Validator::make($request->all(), [
+        $input = $request->all();
+        if (empty($input['triwulanan_id']) && !empty($input['subround_id'])) {
+            $input['triwulanan_id'] = $input['subround_id'];
+        }
+
+        $validator = Validator::make($input, [
             'triwulanan_id' => 'required|integer|exists:triwulanan,id',
             'file'          => 'required|file|mimes:xlsx,xls|max:10240',
             'keterangan'    => 'nullable|string|max:500',
@@ -65,7 +70,7 @@ class ImportSampelController extends Controller
             ], 422);
         }
 
-        $triwulananId = (int) $request->triwulanan_id;
+        $triwulananId = (int) $input['triwulanan_id'];
         $triwulan = DB::table('triwulanan')->where('id', $triwulananId)->first();
 
         if ($triwulan->status !== 'aktif') {
